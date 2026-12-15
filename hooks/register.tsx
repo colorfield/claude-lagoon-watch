@@ -20,7 +20,7 @@ import {
   QUERY,
   repoKey,
 } from './lagoon'
-import { componentText, INDICATOR, platform as readPlatform, windowText, zoneOf } from './status'
+import { componentText, INDICATOR, isMaintenanceElsewhere, isRunning, platform as readPlatform, windowAt, windowText, zoneOf } from './status'
 
 // The Lagoon project the session's repo deploys to, through the lagoon CLI
 // (its own SSH-based auth): each environment's latest build with a link to
@@ -147,19 +147,19 @@ export const register: Register = (on, options) => {
           </Box>
         )
 
-    // The page is "Under Maintenance" while any region is. With this project's
-    // cluster known and clear, that maintenance is told as elsewhere, dimmed.
-    const isMaintenanceElsewhere = status?.indicator === 'maintenance' && ownCluster !== undefined
-      && ownCluster.status === 'operational' && ownCluster.next?.isInProgress !== true
-    const where = status === null || status.indicator !== 'maintenance' || status.inMaintenance.length === 0
-      ? ''
-      : status.inMaintenance.join(', ')
+    // The page is "Under Maintenance" while any region is: one that runs away
+    // from this project's cluster and region is told as elsewhere, dimmed.
+    const isElsewhere = status !== null && isMaintenanceElsewhere(status, ownCluster, now)
+    const inMaintenance = status?.inMaintenance ?? []
+    const where = status === null || status.indicator !== 'maintenance' ? '' : inMaintenance.join(', ')
+    // A window that began since the page was read is told as running.
+    const ownNext = ownCluster?.next === undefined ? undefined : windowAt(ownCluster.next, now)
 
     const platformBlock = status === null ? null : (
       <Box flexDirection="column">
         {status.error !== undefined
           ? <Text color="warning" wrap="truncate-end">⚠ {status.url}: {status.error}</Text>
-          : isMaintenanceElsewhere
+          : isElsewhere
             ? (
               <Text wrap="truncate-end">
                 <Text dimColor>{INDICATOR.maintenance!.icon}</Text>
@@ -181,11 +181,11 @@ export const register: Register = (on, options) => {
           <Text wrap="truncate-end">
             {'  '}{ownCluster.name} <Text dimColor>(this project)</Text>:{' '}
             {ownCluster.status === 'operational' ? '' : <Text color="warning">{componentText(ownCluster.status)} · </Text>}
-            {ownCluster.next === undefined
+            {ownNext === undefined
               ? <Text dimColor>no maintenance planned</Text>
-              : ownCluster.next.isInProgress
-                ? <Text color="warning">maintenance {windowText(ownCluster.next, timeZone)}</Text>
-                : <Text>next maintenance {windowText(ownCluster.next, timeZone)} <Text dimColor>· in {elapsed(now, ownCluster.next.from)}</Text></Text>}
+              : ownNext.isInProgress
+                ? <Text color="warning">maintenance {windowText(ownNext, timeZone)}</Text>
+                : <Text>next maintenance {windowText(ownNext, timeZone)} <Text dimColor>· in {elapsed(now, ownNext.from)}</Text></Text>}
           </Text>
         )}
         {status.regions.length > 0 && (
@@ -204,8 +204,8 @@ export const register: Register = (on, options) => {
             {row.next === undefined
               ? <Text dimColor>none planned</Text>
               : row.next.url === undefined
-                ? <Text color={row.next.isInProgress ? 'warning' : undefined}>{windowText(row.next, timeZone)}</Text>
-                : <Link href={row.next.url} label={windowText(row.next, timeZone)} />}
+                ? <Text color={isRunning(row.next, now) ? 'warning' : undefined}>{windowText(windowAt(row.next, now), timeZone)}</Text>
+                : <Link href={row.next.url} label={windowText(windowAt(row.next, now), timeZone)} />}
           </Text>
         ))}
       </Box>
@@ -483,7 +483,7 @@ async function pollPlatform($: EngineInterface, now: number) {
 function failedPlatform(previous: LagoonPlatform | null, error: string, now: number): LagoonPlatform {
   return previous === null
     ? { name: statusPage, url: statusPage, indicator: 'minor', description: '', inMaintenance: [], incidents: [], cluster: undefined, clusterKey: undefined, regions: [], fetchedAt: now, error }
-    : { ...previous, error }
+    : { ...previous, inMaintenance: previous.inMaintenance ?? [], error }
 }
 
 // The cluster of the current branch's environment, else production's, else any known.

@@ -82,6 +82,30 @@ function toWindow(maintenance: Maintenance, now: number): LagoonWindow {
   }
 }
 
+// Whether a window runs at `now`: the page may have been read before it began.
+export function isRunning(window: LagoonWindow, now: number): boolean {
+  return window.isInProgress || (window.from <= now && (window.until === undefined || now < window.until))
+}
+
+// The window as it stands at `now`, for windowText.
+export function windowAt(window: LagoonWindow, now: number): LagoonWindow {
+  return { ...window, isInProgress: isRunning(window, now) }
+}
+
+// A page reads "Under Maintenance" while any region is. That maintenance is
+// elsewhere only when the page names where it runs, and that is neither this
+// project's cluster nor its region, and the cluster is not under maintenance
+// itself. An incident on the cluster does not make another's maintenance its own.
+// `inMaintenance` may be missing from a value an earlier version stored.
+export function isMaintenanceElsewhere(status: LagoonPlatform, cluster: LagoonPlatform['cluster'], now: number): boolean {
+  const where = (status.inMaintenance ?? []).map(one => one.toLowerCase())
+  if (status.indicator !== 'maintenance' || cluster === undefined || where.length === 0) return false
+  const own = [cluster.name, cluster.region].filter((one): one is string => one !== undefined).map(one => one.toLowerCase())
+  return !where.some(one => own.includes(one))
+    && cluster.status !== 'under_maintenance'
+    && !(cluster.next !== undefined && isRunning(cluster.next, now))
+}
+
 // The status component of a Lagoon cluster: `ch4.amazee.io` is `ch4.lagoon`.
 export function clusterComponent<C extends { name: string }>(components: readonly C[], cluster: string | undefined): C | undefined {
   const short = cluster?.split('.')[0]?.toLowerCase()
