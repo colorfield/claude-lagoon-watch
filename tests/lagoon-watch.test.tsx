@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { asProjectName, buildState, environments, failedRead, generatedSuffix, isBaseline, isSameRepo, gitUrlCandidates, isLoginError, lagoonCommand, lagoonTime, parseRaw, projectHints, projectOf, repoKey, services, simpleCommands, webUrl } from '../hooks/lagoon'
-import { clusterComponent, platform, windowText, zoneOf } from '../hooks/status'
+import { clusterComponent, isMaintenanceElsewhere, isRunning, platform, windowAt, windowText, zoneOf } from '../hooks/status'
 import type { LagoonSnapshot } from '../types'
 
 const YML = `docker-compose-yaml: docker-compose.yml
@@ -210,6 +210,31 @@ describe('status page', () => {
     expect(platform(underMaintenance({ id: 'c2', name: 'de1.lagoon' }), 'ch1.example.net', Date.parse('2026-10-12T12:00:00Z')).inMaintenance).toEqual(['de1.lagoon'])
   })
 
+  test('tells a maintenance elsewhere only when the page says where, away from this project', () => {
+    const now = Date.parse('2026-10-12T12:00:00Z')
+    const elsewhere = platform(underMaintenance({ id: 'c2', name: 'de1.lagoon' }), 'ch1.example.net', now)
+    expect(isMaintenanceElsewhere(elsewhere, elsewhere.cluster, now)).toBe(true)
+    // The page is under maintenance but names nowhere (a window that ran over): not proof.
+    expect(isMaintenanceElsewhere({ ...elsewhere, inMaintenance: [] }, elsewhere.cluster, now)).toBe(false)
+    // A maintenance on this project's region is not elsewhere.
+    expect(isMaintenanceElsewhere({ ...elsewhere, inMaintenance: ['Switzerland', 'de1.lagoon'] }, elsewhere.cluster, now)).toBe(false)
+    // An incident on this cluster does not make another's maintenance its own.
+    expect(isMaintenanceElsewhere(elsewhere, { ...elsewhere.cluster!, status: 'degraded_performance' }, now)).toBe(true)
+    expect(isMaintenanceElsewhere(elsewhere, { ...elsewhere.cluster!, status: 'under_maintenance' }, now)).toBe(false)
+    // This cluster's own window began since the page was read.
+    const began = { name: 'm', url: undefined, from: now - 60_000, until: now + 3_600_000, isInProgress: false }
+    expect(isMaintenanceElsewhere(elsewhere, { ...elsewhere.cluster!, next: began }, now)).toBe(false)
+    expect(isMaintenanceElsewhere(elsewhere, undefined, now)).toBe(false)
+  })
+
+  test('tells a window that began since the page was read as running', () => {
+    const now = Date.parse('2026-10-13T21:03:00Z')
+    const window = { name: 'm', url: undefined, from: Date.parse('2026-10-13T21:00:00Z'), until: Date.parse('2026-10-14T02:00:00Z'), isInProgress: false }
+    expect(isRunning(window, now - 300_000)).toBe(false)
+    expect(isRunning(window, now)).toBe(true)
+    expect(windowText(windowAt(window, now), 'Europe/Zurich')).toBe('in progress until 04:00')
+  })
+
   test("tells a window in the person's zone, and one that runs", () => {
     const window = { name: 'm', url: undefined, from: Date.parse('2026-10-13T21:00:00Z'), until: Date.parse('2026-10-14T02:00:00Z'), isInProgress: false }
     expect(windowText(window, 'Europe/Zurich')).toBe('Tue 13 Oct 23:00–04:00')
@@ -361,6 +386,16 @@ describe('pane', () => {
     expect(await ui.find({ text: /maintenance elsewhere: de1\.lagoon/ })).toBeDefined()
     expect(await ui.find({ text: /Service Under Maintenance/ })).toBeUndefined()
     expect(await ui.find({ text: /ch1\.lagoon \(this project\): next maintenance/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('a status an earlier version stored, with no inMaintenance, still draws', async ($, on) => {
+    machine(on, lagoonCli, { root: '/repo', hasYml: true, remote: 'git@github.com:o/acme.git', isHanging: false, statusPage: '{' })
+    const old = platform(underMaintenance({ id: 'c2', name: 'de1.lagoon' }), 'ch1.example.net', Date.parse('2026-10-12T12:00:00Z')) as Partial<ReturnType<typeof platform>>
+    delete old.inMaintenance
+    on('state.get', ($, e, next) => (e.key === 'platform' ? { value: { value: old, version: 1 } } : next(e)) as never)
+    const ui = await openPane($)
+    expect(await ui.find({ text: /Service Under Maintenance/ })).toBeDefined()
     await ui.unmount()
   })
 
